@@ -10,6 +10,7 @@ import {
   encodeRepresentation,
   representationReply,
 } from './helpers/http-representation.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 
 const authority = {
   caller: 'core.test',
@@ -389,31 +390,34 @@ Deno.test('environment proxies cannot bypass pinned destinations for HTTP or HTT
       ]
     ) {
       const proxyUrl = `http://127.0.0.1:${proxy.addr.port}`;
-      const output = await new Deno.Command(Deno.execPath(), {
-        args: [
-          'run',
-          '--frozen',
-          '--cached-only',
-          '--node-modules-dir=manual',
-          '--allow-net',
-          '--allow-env',
-          '--allow-read',
-          new URL('./fixtures/net-proxy-consumer.ts', import.meta.url).pathname,
-          url,
-        ],
-        env: {
-          NODE_USE_ENV_PROXY: '1',
-          HTTP_PROXY: proxyUrl,
-          HTTPS_PROXY: proxyUrl,
-          http_proxy: proxyUrl,
-          https_proxy: proxyUrl,
-          NO_PROXY: '',
-          no_proxy: '',
-        },
-        signal: AbortSignal.timeout(10000),
-        stdout: 'piped',
-        stderr: 'piped',
-      }).output();
+      const output = await processOutput((signal) =>
+        new Deno.Command(Deno.execPath(), {
+          args: [
+            'run',
+            '--frozen',
+            '--cached-only',
+            '--node-modules-dir=manual',
+            '--allow-net',
+            '--allow-env',
+            '--allow-read',
+            new URL('./fixtures/net-proxy-consumer.ts', import.meta.url)
+              .pathname,
+            url,
+          ],
+          env: {
+            NODE_USE_ENV_PROXY: '1',
+            HTTP_PROXY: proxyUrl,
+            HTTPS_PROXY: proxyUrl,
+            http_proxy: proxyUrl,
+            https_proxy: proxyUrl,
+            NO_PROXY: '',
+            no_proxy: '',
+          },
+          signal,
+          stdout: 'piped',
+          stderr: 'piped',
+        }).output()
+      );
       assert(output.success, new TextDecoder().decode(output.stderr));
       assert(
         new TextDecoder().decode(output.stdout).includes(

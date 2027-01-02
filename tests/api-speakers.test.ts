@@ -7,6 +7,7 @@ import { createOutputAdmission } from '../src/output-admission.ts';
 import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { createAirplayDiscovery } from '../src/boots/airplay-mdns.ts';
 import type { MdnsService } from '../src/mdns.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const service: MdnsService = {
   name: '001122334455@Kitchen._raop._tcp.local',
@@ -102,7 +103,7 @@ async function setup() {
     const response = await fetch(
       `http://melofon.home:${f.extraPorts[0]}${path}`,
       {
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       },
     );
     return response;
@@ -387,7 +388,7 @@ Deno.test('temporary selected speakers retain session intent across withdrawal a
         `http://melofon.home:${t.f.extraPorts[0]}/api/outputs${path}`,
         {
           method: 'PUT',
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
           headers: { 'Content-Type': 'application/json' },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         },

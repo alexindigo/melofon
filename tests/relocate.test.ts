@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { createLibraries } from '../src/libraries.ts';
 import { createMedia } from '../src/media.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { openStore, type Store } from '../src/store/index.ts';
@@ -226,8 +227,7 @@ libraryTest(
     const before = await tree(root);
     const engine = engineFor(store, {
       trials: {
-        canAddName: () => Promise.resolve(false),
-        canGiveAccess: () => Promise.resolve(true),
+        linkProblem: () => Promise.resolve('links_unsupported'),
       },
     });
     await engine.add(plan);
@@ -240,13 +240,82 @@ libraryTest(
 );
 
 libraryTest(
+  'a move that has begun waits while its library is read-only',
+  async ({ root, store, plan }) => {
+    const logged: string[] = [];
+    const log = { event: (id: string) => void logged.push(id) };
+    const stopped = engineFor(store, {
+      log: { event() {} },
+      step: () => Promise.reject(new Error('stopped')),
+    });
+    await stopped.add(plan);
+    await stopped.move('plan');
+    const before = await tree(root);
+    const engine = engineFor(store, {
+      log,
+      trials: { writable: () => Promise.resolve(false) },
+    });
+    await engine.settle();
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'moving',
+      'new',
+      { code: 'library_read_only', path: null },
+    ]);
+    assertEquals([logged, (await tree(root)).files], [[], before.files]);
+    await engineFor(store, { log }).settle();
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'done',
+      'new',
+      null,
+    ]);
+    // What a power failure brought back waits as well.
+    const aside = `${root}/.melofon/moving/plan~0~x`;
+    await Deno.link(`${root}/${plan.files[0].new}`, aside);
+    await engine.settle();
+    assert(await exists(aside));
+    await engineFor(store, { log }).settle();
+    assert(!await exists(aside));
+    assertEquals(logged, []);
+  },
+);
+
+libraryTest(
+  'a library that cannot be scanned after a move does not stop the next one',
+  async ({ root, store, plan }) => {
+    const scanned: string[] = [];
+    const logged: unknown[] = [];
+    const engine = engineFor(store, {
+      log: { event: (id, facts) => void logged.push([id, facts]) },
+      moved(libraryId) {
+        scanned.push(libraryId);
+        return libraryId === plan.libraryId
+          ? Promise.reject(new Error('no scan'))
+          : Promise.resolve();
+      },
+    });
+    await engine.add(plan);
+    const moved = (await engine.move('plan'))!;
+    await Deno.mkdir(`${root}-other/${newFolder}`, { recursive: true });
+    const { id } = await createLibraries(store).add('Other', `${root}-other`);
+    await engine.announce([moved, { ...moved, libraryId: id }]);
+    assertEquals(scanned, [plan.libraryId, id]);
+    assertEquals(
+      logged.map((entry) => {
+        const [event, { library }] = entry as [string, { library: string }];
+        return [event, library];
+      }),
+      [['relocation_failed', plan.libraryId]],
+    );
+  },
+);
+
+libraryTest(
   'new folders without their owner need a yes before the first move',
   async ({ root, store, plan }) => {
     const before = await tree(root);
     const engine = engineFor(store, {
       trials: {
-        canAddName: () => Promise.resolve(true),
-        canGiveAccess: () => Promise.resolve(false),
+        accessProblem: () => Promise.resolve('folder_access'),
       },
     });
     await engine.add(plan);

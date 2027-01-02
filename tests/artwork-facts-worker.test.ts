@@ -9,6 +9,7 @@ import {
   artworkStateFixture as stateFixture,
   waitForWorkerSignal,
 } from './helpers/artwork-worker.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 import reference from './fixtures/thumbhash-reference.json' with {
   type: 'json',
 };
@@ -213,19 +214,22 @@ Deno.test('Artwork Worker: uncaught errors and invalid results settle instead of
   // Deno prints terminal Worker errors before the parent's onerror callback.
   // Capture at the process boundary so even a regression cannot corrupt this
   // test's reporter output, then assert that the owner prevented that output.
-  const output = await new Deno.Command(Deno.execPath(), {
-    args: [
-      'run',
-      '--frozen',
-      '--cached-only',
-      '--node-modules-dir=manual',
-      '--allow-read',
-      new URL('./fixtures/artwork-worker-errors.ts', import.meta.url).pathname,
-    ],
-    stdout: 'piped',
-    stderr: 'piped',
-    signal: AbortSignal.timeout(30_000),
-  }).output();
+  const output = await processOutput((signal) =>
+    new Deno.Command(Deno.execPath(), {
+      args: [
+        'run',
+        '--frozen',
+        '--cached-only',
+        '--node-modules-dir=manual',
+        '--allow-read',
+        new URL('./fixtures/artwork-worker-errors.ts', import.meta.url)
+          .pathname,
+      ],
+      stdout: 'piped',
+      stderr: 'piped',
+      signal,
+    }).output()
+  );
   const stderr = new TextDecoder().decode(output.stderr);
   assertEquals(output.code, 0, stderr);
   assertEquals(stderr, '', 'Worker failures must not escape to runtime stderr');

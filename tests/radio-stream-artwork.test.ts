@@ -12,13 +12,10 @@ import { apiFixture } from './helpers/api.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
 import { httpRadio, icyBlock, type RadioReply } from './helpers/http-radio.ts';
 import { speakerMedia } from './helpers/speaker-consumer.ts';
+import { askUntil } from './helpers/http.ts';
 
 async function until(predicate: () => boolean | Promise<boolean>) {
-  const end = performance.now() + 20000;
-  while (!await predicate()) {
-    assert(performance.now() < end, 'Radio artwork outcome timed out');
-    await new Promise((done) => setTimeout(done, 10));
-  }
+  await askUntil(predicate, 'Radio artwork outcome timed out');
 }
 
 const image = (red: number) =>

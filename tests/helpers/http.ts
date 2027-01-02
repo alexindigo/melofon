@@ -1,29 +1,81 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, AssertionError } from '@std/assert';
 import { setTimeout as delay } from 'node:timers/promises';
+import { abortable } from '../../src/net-address.ts';
 
 /** How long a test may wait for an outcome before it counts as hanging. A disk
  * that does not answer has held every process on a busy host for 28 s. */
 export const HANG_GUARD_MS = 120_000;
 
-/** Do `work` with a hang guard like AbortSignal.timeout, but in time that this
- * process has run. While the host stands still, a wall clock runs out before the
- * answer can come. */
+const TICK_MS = 50;
+const expired = (ms: number, request?: string) =>
+  new DOMException(
+    `No complete answer in ${ms} ms${request ? `: ${request}` : ''}`,
+    'TimeoutError',
+  );
+
+/** Every guard which has time left. One interval for all of them: it belongs to
+ * no test, and it keeps no process alive. A stalled interval fires once, not
+ * once for every period it missed. */
+const guards = new Map<
+  AbortController,
+  { ms: number; ticks: number; request?: string }
+>();
+Deno.unrefTimer(setInterval(() => {
+  for (const [controller, guard] of guards) {
+    if (--guard.ticks > 0) continue;
+    guards.delete(controller);
+    controller.abort(expired(guard.ms, guard.request));
+  }
+}, TICK_MS));
+
+/** The limit for a request of a test, or for a process it starts. It only ends
+ * waiting for ever and counts the time that this process has run: while the
+ * host stands still, a wall clock runs out before the answer can come.
+ * Headers do not end it: it also limits reading the body. */
+export function hangGuard(ms = HANG_GUARD_MS, request?: string): AbortSignal {
+  const controller = new AbortController();
+  guards.set(controller, { ms, ticks: Math.ceil(ms / TICK_MS), request });
+  return controller.signal;
+}
+
+/** Do `work` within such a limit. Unlike a guard alone, this also keeps the
+ * process waiting. It ends with `work`: read a body inside, or use the guard. */
 export async function withinRunningTime<T>(
   ms: number,
   work: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const tickMs = 50;
-  let ticks = Math.ceil(ms / tickMs);
-  // A stalled interval fires once, not once for every period it missed.
+  let ticks = Math.ceil(ms / TICK_MS);
   const timer = setInterval(() => {
-    if (--ticks > 0) return;
-    controller.abort(new DOMException(`No answer in ${ms} ms`, 'TimeoutError'));
-  }, tickMs);
+    if (--ticks <= 0) controller.abort(expired(ms));
+  }, TICK_MS);
   try {
     return await work(controller.signal);
   } finally {
     clearInterval(timer);
+  }
+}
+
+/** Asks until the answer is right. This also ends a check which itself never
+ * gets its answer. */
+export async function askUntil(
+  check: () => boolean | Promise<boolean>,
+  failure: string,
+  ms = HANG_GUARD_MS,
+  pauseMs = 10,
+): Promise<void> {
+  let guard: AbortSignal | undefined;
+  try {
+    await withinRunningTime(ms, async (signal) => {
+      guard = signal;
+      while (!await abortable(Promise.resolve(check()), signal)) {
+        await delay(pauseMs);
+        signal.throwIfAborted();
+      }
+    });
+  } catch (error) {
+    if (!guard?.aborted || error !== guard.reason) throw error;
+    throw new AssertionError(failure, { cause: error });
   }
 }
 
@@ -38,7 +90,10 @@ export function createTestHttp(
   const safetyMs = options.safetyMs ?? HANG_GUARD_MS;
   const request = async (path: string, init: RequestInit = {}) => {
     const url = new URL(path, origin);
-    const bound = AbortSignal.timeout(safetyMs);
+    const bound = hangGuard(
+      safetyMs,
+      `${init.method ?? 'GET'} ${url.pathname}`,
+    );
     const signal = init.signal ? AbortSignal.any([init.signal, bound]) : bound;
     try {
       return await fetch(url, {
@@ -67,7 +122,9 @@ export function createTestHttp(
     const timeout = new Error(
       `Timed out after ${safetyMs}ms waiting for ${description}`,
     );
-    const timer = setTimeout(() => controller.abort(timeout), safetyMs);
+    const bound = hangGuard(safetyMs);
+    const expire = () => controller.abort(timeout);
+    bound.addEventListener('abort', expire, { once: true });
     const aborted = Promise.withResolvers<never>();
     const abort = () => aborted.reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -83,7 +140,7 @@ export function createTestHttp(
     try {
       await Promise.race([poll(), aborted.promise]);
     } finally {
-      clearTimeout(timer);
+      bound.removeEventListener('abort', expire);
       signal.removeEventListener('abort', abort);
     }
   };

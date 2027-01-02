@@ -12,6 +12,7 @@ import { rawSql } from '../src/store/testing.ts';
 import { createAuthentication } from '../src/authentication.ts';
 import { createState } from '../src/state.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 async function boot(dataDir: string, extra: Record<string, string> = {}) {
   using reserved = reservePorts(3);
@@ -59,7 +60,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
   ) => {
     const response = await fetch(`${base}${path}`, {
       ...init,
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     const raw = await response.text();
     replies.push(raw, JSON.stringify([...response.headers]));
@@ -183,7 +184,7 @@ Deno.test('setup: only setup hats serve, log-only code, completed response then 
       for (const port of [first.own, first.ws]) {
         await assertRejects(() =>
           fetch(`http://melofon.home:${port}/api/config`, {
-            signal: AbortSignal.timeout(1000),
+            signal: hangGuard(),
           })
         );
       }

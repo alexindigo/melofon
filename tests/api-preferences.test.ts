@@ -2,7 +2,9 @@ import { assert, assertEquals } from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { waitForStartup } from './helpers/server-process.ts';
 import type { Preferences } from '../layers/melofon/types.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const base = '/api/v1/me/preferences';
 const defaults = {
@@ -612,17 +614,9 @@ async function boot(dataDir: string) {
     }
   }
   const request = (path: string, init: RequestInit = {}) =>
-    fetch(`${origin}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+    fetch(`${origin}${path}`, { ...init, signal: hangGuard() });
   try {
-    const deadline = Date.now() + 30000;
-    for (;;) {
-      try {
-        const r = await request('/_/health');
-        if ((await r.json()).ok) break;
-      } catch { /* Boot in progress. */ }
-      assert(Date.now() < deadline, 'production server did not start');
-      await sleep(100);
-    }
+    await waitForStartup(origin, child.status);
     return { origin, request, stop };
   } catch (error) {
     await stop();

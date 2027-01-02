@@ -22,6 +22,7 @@ import { createPlaybackSource } from '../src/playback-source.ts';
 import { createLibrary } from '../src/library.ts';
 import { createRadio } from '../src/radio.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
+import { hangGuard } from './helpers/http.ts';
 
 function web(id: number): QueueMedia {
   const url = `http://melofon.home/${id}?private=QUERY-CANARY`;
@@ -371,7 +372,7 @@ Deno.test('OwnTone reconnect retains occurrence, tries ordered alternatives, del
   const own = async (path: string, method = 'GET') => {
     const r = await fetch(`http://melofon.home:${f.extraPorts[0]}/api${path}`, {
       method,
-      signal: AbortSignal.timeout(10000),
+      signal: hangGuard(),
     });
     assertEquals(r.status, method === 'GET' ? 200 : 204);
     const text = await r.text();

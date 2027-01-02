@@ -34,6 +34,7 @@ import {
   failedProgressFloorUpperBound,
   type ProgressClockSample,
 } from './helpers/podcast-progress-clock.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -1546,20 +1547,51 @@ async function progressLocal(page: Browser) {
   );
 }
 
-async function progressPlay(page: Browser, episode: Episode, offset: number) {
+/** Plays an episode until a pause has a new place to save, which is whole
+ * milliseconds. Returns where the audio started, in seconds. */
+function progressPlay(page: Browser, episode: Episode, offset: number) {
+  return progressStart(
+    page,
+    episode,
+    offset,
+    () => click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`),
+  );
+}
+
+/** Plays an episode from its beginning, as `progressPlay` does from its place. */
+function progressStartOver(page: Browser, episode: Episode, row: number) {
+  return progressStart(page, episode, 0, async () => {
+    await click(
+      page,
+      `.episode-row:nth-child(${row}) button[aria-label^="Actions for"]`,
+    );
+    await button(page, menu, 'Start over');
+  });
+}
+
+async function progressStart(
+  page: Browser,
+  episode: Episode,
+  offset: number,
+  begin: () => Promise<void>,
+) {
   // While it loads, the audio already reports its start position as unpaused.
   const starts = await page.evaluate<number>(
     'window.progressAudioStarts.length',
   );
-  await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
+  await begin();
   await page.poll(`(() => {
     const audio=document.querySelector('audio');
-    return audio && !audio.paused && audio.currentTime > ${offset} &&
-      window.progressAudioStarts.length > ${starts} &&
+    const start=window.progressAudioStarts[${starts}];
+    return audio && !audio.paused && audio.currentTime > ${offset} && start &&
+      Math.trunc(audio.currentTime*1000) > Math.trunc(start.position*1000) &&
       document.querySelector('.playback-title')?.textContent.includes(${
     q(episode.title)
   });
   })()`);
+  return await page.evaluate<number>(
+    `window.progressAudioStarts[${starts}].position`,
+  );
 }
 
 for (const mount of ['', prefix]) {
@@ -2561,26 +2593,10 @@ for (const mount of ['', prefix]) {
         await progressLocal(page);
         await progressPlay(page, episode, 22);
         await progressPause(page);
-        await click(
-          page,
-          '.episode-row:first-child button[aria-label^="Actions for"]',
-        );
-        await button(page, menu, 'Start over');
-        await page.poll(`(() => {
-        const audio=document.querySelector('audio');
-        return !audio.paused && audio.currentTime>0 && audio.currentTime<2;
-      })()`);
+        assert(await progressStartOver(page, episode, 1) < 2);
         await progressPause(page);
         await page.evaluate('window.progressRequests=[]');
-        await click(
-          page,
-          '.episode-row:nth-child(2) button[aria-label^="Actions for"]',
-        );
-        await button(page, menu, 'Start over');
-        await progressPlayResult(page, other, 0);
-        assert(
-          await page.evaluate(`document.querySelector('audio').currentTime<2`),
-        );
+        assert(await progressStartOver(page, other, 2) < 2);
         assertEquals(
           await page.evaluate(`window.progressRequests
         .filter(r=>r.path.startsWith(${
@@ -2629,20 +2645,6 @@ for (const mount of ['', prefix]) {
       },
     );
   });
-}
-
-async function progressPlayResult(
-  page: Browser,
-  episode: Episode,
-  offset: number,
-) {
-  await page.poll(`(() => {
-    const audio=document.querySelector('audio');
-    return audio && !audio.paused && audio.currentTime>${offset} &&
-      document.querySelector('.playback-title')?.textContent.includes(${
-    q(episode.title)
-  });
-  })()`);
 }
 
 /** Holds the audio at one place while it plays. A pause would count as Pause. */
@@ -2786,10 +2788,13 @@ for (const mount of ['', prefix]) {
           { source: `${api}/podcast-episodes/${b.id}/stream`, probed: false },
           'the held zero has not handed the older episode to actual audio',
         );
-        await page.evaluate('window.releaseProgressSave()');
-        await progressPlayResult(page, a, 0);
         assert(
-          await page.evaluate(`document.querySelector('audio').currentTime<2`),
+          await progressStart(
+            page,
+            a,
+            0,
+            () => page.evaluate('window.releaseProgressSave()'),
+          ) < 2,
         );
         const causal = await page.evaluate<{
           zero: { consumed: number; progress: { changedAtMs: number } };
@@ -3082,13 +3087,9 @@ for (const mount of ['', prefix]) {
           await progressDetail(fresh, podcast);
           await progressLocal(fresh);
           await fresh.evaluate('window.progressRequests=[]');
-          await progressPlay(fresh, episode, speakerPlace / 1000);
           assert(
-            await fresh.evaluate(
-              `document.querySelector('audio').currentTime<${
-                speakerPlace / 1000 + 2
-              }`,
-            ),
+            await progressPlay(fresh, episode, speakerPlace / 1000) <
+              speakerPlace / 1000 + 2,
           );
           assert(
             await fresh.evaluate(
@@ -3262,12 +3263,7 @@ for (const mount of ['', prefix]) {
         const resumed = await open();
         await progressDetail(resumed, podcast);
         await progressLocal(resumed);
-        await progressPlay(resumed, c, 44.123);
-        assert(
-          await resumed.evaluate(
-            `document.querySelector('audio').currentTime<46`,
-          ),
-        );
+        assert(await progressPlay(resumed, c, 44.123) < 46);
         await progressPause(resumed);
         const finalPath = api + path(c);
         await resumed.poll(
@@ -4586,7 +4582,7 @@ for (const mount of ['', prefix]) {
         await click(page, pause);
         await page.poll(`!${audioElement}?.hasAttribute('src')`);
         // The browser, relay and upstream are independent HTTP consumers.
-        const deadline = AbortSignal.timeout(5000);
+        const deadline = hangGuard();
         while (clients.size) {
           assert(
             !deadline.aborted,

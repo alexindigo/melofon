@@ -1,20 +1,21 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
   accessOf,
+  accessProblem,
   addName,
-  canAddName,
-  canGiveAccess,
   clearLeftAside,
   clearTrials,
   foldersOf,
+  linkProblem,
   makeFolders,
   mayRemove,
   movingFolder,
   removeEmptyFolders,
   removeName,
   twinOf,
+  writable,
 } from '../src/file-names.ts';
-import type { LibraryFiles } from '../src/library-files.ts';
+import { type LibraryFiles, LibraryStopped } from '../src/library-files.ts';
 import { pathKey } from '../src/naming.ts';
 import { lend } from './helpers/library-files.ts';
 
@@ -130,15 +131,45 @@ Deno.test('names that a stop left aside go away or back, each by its label', asy
 Deno.test('trials tell what works here and leave nothing behind', async () => {
   await withRoot(async (root, files) => {
     await write(`${root}/a`, 'song');
-    assert(await canAddName(files, `${root}/a`));
+    assertEquals(await linkProblem(files, `${root}/a`), null);
     const own = accessOf(await Deno.lstat(root));
-    assert(await canGiveAccess(files, { ...own, mode: 0o2750 }));
+    assertEquals(await accessProblem(files, { ...own, mode: 0o2750 }), null);
     // Nobody but root can give a folder to somebody else.
     if (Deno.uid() !== 0) {
-      assert(!await canGiveAccess(files, { ...own, uid: own.uid + 1 }));
+      const other = { ...own, uid: own.uid + 1 };
+      assertEquals(await accessProblem(files, other), 'folder_access');
     }
     assertEquals(await aside(files), []);
     assertEquals((await Deno.lstat(`${root}/a`)).nlink, 1);
+  });
+});
+
+Deno.test('a read-only mount is found out although all permissions are there', async () => {
+  await withRoot(async (root, files) => {
+    const answer = (code: string) => () =>
+      Promise.reject(Object.assign(new Error(code), { code }));
+    assertEquals(await writable(files, root, answer('EROFS')), false);
+    // Any other answer is about the folder that nobody has.
+    assertEquals(await writable(files, root, answer('EINVAL')), true);
+    // A stop is no answer at all.
+    await assertRejects(
+      () => writable(files, root, () => Promise.reject(new LibraryStopped())),
+      LibraryStopped,
+    );
+    assertEquals(await writable(files, root), true);
+    assertEquals(await names(root), {});
+  });
+});
+
+Deno.test('a library that refuses even the trials is read-only', async () => {
+  await withRoot(async (root, files) => {
+    await write(`${root}/a`, 'song');
+    const own = accessOf(await Deno.lstat(root));
+    // As if another user had made it.
+    await Deno.mkdir(`${root}/.melofon`);
+    await Deno.chmod(`${root}/.melofon`, 0o500);
+    assertEquals(await linkProblem(files, `${root}/a`), 'library_read_only');
+    assertEquals(await accessProblem(files, own), 'library_read_only');
   });
 });
 
@@ -150,12 +181,12 @@ Deno.test('a trial that is still going on is not cleared away', async () => {
     const clearing = Array.from({ length: 200 }, () => clearTrials(files));
     const tried = await Promise.all(
       Array.from({ length: 100 }, () => [
-        canAddName(files, `${root}/a`),
-        canGiveAccess(files, own),
+        linkProblem(files, `${root}/a`),
+        accessProblem(files, own),
       ]).flat(),
     );
     await Promise.all(clearing);
-    assertEquals(tried.filter((works) => !works), []);
+    assertEquals(tried.filter((problem) => problem), []);
     assertEquals(await aside(files), []);
   });
 });

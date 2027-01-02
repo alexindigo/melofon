@@ -761,6 +761,85 @@ for (const moved of ['original', 'fallback'] as const) {
   }
 }
 
+for (const isGuarded of [true, false]) {
+  Deno.test(`a song that ends while its removal is prepared: ${isGuarded ? 'refused' : 'without the precondition as before'}`, async () => {
+    let hold = false;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const player = createPlayer();
+    const entries = player.queueAddSources(['one', 'two', 'three'].map((id) => {
+      const item = media(id);
+      assert(item.facts.kind === 'web');
+      item.facts.mode = 'finite';
+      item.facts.durationMs = 1000;
+      return item;
+    }));
+    const playback = createPlayback({
+      player,
+      cfg: {},
+      library: { getSong: () => Promise.resolve(null) },
+      nowPlaying: {} as NowPlaying,
+      targets: {
+        hasPlaybackTarget: () => true,
+        async preparePlayback() {
+          if (!hold) return;
+          entered.resolve();
+          await release.promise;
+        },
+      },
+    });
+    let removing: Promise<unknown> | undefined;
+    try {
+      await playback.playEntry(entries[0].id);
+      const first = playback.openSource(
+        entries[0].id,
+        player.status().generation,
+      )!;
+      const next = await playback.prepareNextSource(first);
+      assert(next.status === 'read');
+      assert(playback.admitSource(next.read));
+      const { version } = playback.queueView();
+      hold = true;
+      removing = Promise.resolve(playback.queueRemove(entries[0].id, {
+        expectedVersion: version,
+        ...(isGuarded ? { expectedCurrentEntryId: entries[0].id } : {}),
+      })).then(() => null, (error) => error);
+      await entered.promise;
+      assert(playback.reportSourceOutcome(first, 'eof'));
+      await playback.advanceEnded();
+      const before = playback.queueView();
+      // Not where in the song: that goes on.
+      const playing = () => {
+        const { state, current, generation } = player.status();
+        return { state, id: current?.id, generation };
+      };
+      const second = playing();
+      assertEquals([second.state, second.id], ['play', entries[1].id]);
+      assertEquals(before.version, version);
+      hold = false;
+      release.resolve();
+      const error = await removing;
+      if (isGuarded) {
+        assert(error instanceof QueueConflictError);
+        assertEquals(error.version, version);
+        assertEquals(error.currentEntryId, entries[1].id);
+        assertEquals(playback.queueView(), before);
+        assertEquals(playing(), second);
+      } else {
+        assertEquals(error, null);
+        assertEquals(
+          playback.queueView().items.map(({ id }) => id),
+          entries.slice(1).map(({ id }) => id),
+        );
+      }
+    } finally {
+      release.resolve();
+      await removing;
+      await playback.close();
+    }
+  });
+}
+
 for (const direction of ['next', 'previous'] as const) {
   for (const phase of ['resolve', 'media', 'targets'] as const) {
     Deno.test(`live destination music: anonymous ${direction} promotion during ${phase} binds resolved source`, async () => {

@@ -5,6 +5,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { createScan, type ScanCounts } from '../src/scan.ts';
 import { createNotify } from '../src/notify.ts';
 import { tagged } from './helpers/tagged.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(condition: () => boolean) {
@@ -198,7 +199,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     assert(own);
     const ownStatus = async () => {
       const r = await fetch(`http://melofon.home:${own.port}/api/library`, {
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       });
       assertEquals(r.status, 200);
       return r.json();

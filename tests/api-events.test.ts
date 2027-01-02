@@ -22,6 +22,7 @@ import {
   closingEventsProcess,
   closingWait,
 } from './helpers/events-closing-server.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
@@ -78,7 +79,7 @@ for (const scenario of ['peer', 'sign-out', 'stop'] as const) {
             Authorization: `Bearer ${server.credential}`,
             Origin: server.origin,
           },
-          signal: AbortSignal.timeout(20_000),
+          signal: hangGuard(),
         });
         assertEquals(response.status, 204);
         await response.body?.cancel();
@@ -116,7 +117,7 @@ for (const scenario of ['peer', 'sign-out', 'stop'] as const) {
       );
       if (scenario !== 'stop') {
         const response = await fetch(`${server.origin}/_/health`, {
-          signal: AbortSignal.timeout(20_000),
+          signal: hangGuard(),
         });
         assertEquals(response.status, 200);
         assert((await response.json()).ok);

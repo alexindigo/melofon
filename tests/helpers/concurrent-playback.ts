@@ -34,16 +34,10 @@ import type {
   AirplaySourceCutoff,
 } from '../../src/boots/airplay-profile.ts';
 import { createReleaseSet, releaseOrThrow } from '../../src/releases.ts';
+import { askUntil } from './http.ts';
 
 export async function until(check: () => boolean | Promise<boolean>) {
-  const deadline = performance.now() + 20000;
-  while (!await check()) {
-    assert(
-      performance.now() < deadline,
-      'concurrent playback outcome timed out',
-    );
-    await new Promise((done) => setTimeout(done, 5));
-  }
+  await askUntil(check, 'concurrent playback outcome timed out', undefined, 5);
 }
 export function exact(actual: Uint8Array, expected: Uint8Array) {
   assertEquals(actual.length, expected.length, 'complete PCM length');
@@ -131,7 +125,7 @@ export async function concurrentFixture(
       decode: () => ReturnType<Media['decodePcm']>,
     ): ReturnType<Media['decodePcm']>;
     crossfadeObserved?(playerId: number, record: CrossfadeRecord): void;
-    beforeRecordReply?(): Promise<void>;
+    beforeRecordReply?(receiver: number): Promise<void>;
     /** Hold adoption of a real native cutoff without holding its admission. */
     cutoffCapture?(): Promise<void>;
     /** Hold reader progress independently of native and receiver observations. */
@@ -173,12 +167,14 @@ export async function concurrentFixture(
     throw error;
   }
   const receivers = await Promise.all(
-    [0, 1, 2].map(() =>
+    [0, 1, 2].map((index) =>
       startFakeRaop({
         captureAudio: true,
         captureWire: true,
         recoverAudioGaps: true,
-        beforeRecordReply: hooks.beforeRecordReply,
+        ...(hooks.beforeRecordReply && {
+          beforeRecordReply: () => hooks.beforeRecordReply!(index),
+        }),
       })
     ),
   );

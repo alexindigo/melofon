@@ -2701,6 +2701,110 @@ Deno.test('queue move HTTP rejects an observed-current mismatch at the same vers
   }
 });
 
+Deno.test('queue removal HTTP spares an entry which has become current at the same version', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const home = t.players.get(1);
+    await t.addSpeaker('edit-target');
+    await t.players.join(1, 'edit-target');
+    const [a, b, c, d] = await home.queueAdd(
+      [t.songs[0], t.songs[1], t.songs[0], t.songs[1]],
+      { play: true },
+    );
+    const path = '/api/v1/players/1/queue';
+    const ids = () => home.queueView().items.map(({ id }) => id);
+    const remove = (id: number, query: string) =>
+      t.f.json(`${path}/items/${id}?${query}`, 'DELETE', undefined, credential);
+    const observed = await t.read(`${path}?view=upNext`, credential);
+    assertEquals(observed.currentEntryId, String(a.id));
+    await home.next();
+    const before = home.queueView();
+    const playing = home.playerView();
+    const last = home.lastCommand();
+    assertEquals(before.version, observed.version);
+    assertEquals([playing.state, playing.current?.id], ['play', b.id]);
+    const version = `expectedVersion=${observed.version}`;
+    const current = (id: unknown) => `expectedCurrentEntryId=${id}`;
+    const refused = async (id: number, query: string, details: object) => {
+      const response = await remove(id, query);
+      assertEquals(response.status, 409, await response.clone().text());
+      const body = await response.json();
+      assertEquals([body.code, body.details], ['queue_conflict', details]);
+      assertEquals(home.queueView(), before);
+      assertEquals(home.playerView(), playing);
+      assertEquals(home.lastCommand(), last);
+      return body.message;
+    };
+    const now = { version: before.version, currentEntryId: String(b.id) };
+    for (const seen of [a.id, null]) {
+      for (const query of [current(seen), `${version}&${current(seen)}`]) {
+        for (const id of [b.id, d.id]) {
+          assertEquals(
+            await refused(id, query, now),
+            'Current queue entry has changed',
+          );
+        }
+      }
+    }
+    // Either one is enough to refuse it.
+    const stale = `expectedVersion=${before.version - 1}`;
+    await refused(d.id, `${stale}&${current(b.id)}`, now);
+    await refused(d.id, stale, { version: before.version });
+
+    // Another entry goes, and the current one plays on.
+    const other = await remove(d.id, `${version}&${current(b.id)}`);
+    assertEquals(other.status, 204, await other.text());
+    assertEquals(ids(), [a.id, b.id, c.id]);
+    assertEquals(home.playerView().current?.id, b.id);
+    assertEquals(home.playerView().state, 'play');
+    // Who knows that it plays can remove it.
+    const wanted = await remove(b.id, current(b.id));
+    assertEquals(wanted.status, 204, await wanted.text());
+    assertEquals(ids(), [a.id, c.id]);
+    assertEquals(home.playerView().current?.id, c.id);
+    // Without the new precondition everything is as before.
+    const legacy = await remove(
+      c.id,
+      `expectedVersion=${home.queueView().version}`,
+    );
+    assertEquals(legacy.status, 204, await legacy.text());
+    assertEquals(ids(), [a.id]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('queue removal HTTP takes null for a queue without a current entry', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const home = t.players.get(1);
+    const [head, tail] = await home.queueAdd(t.songs);
+    const stopped = home.queueView();
+    assertEquals(home.playerView().current, null);
+    const remove = (query: string) =>
+      t.f.json(
+        `/api/v1/players/1/queue/items/${tail.id}?expectedCurrentEntryId=${query}`,
+        'DELETE',
+        undefined,
+        credential,
+      );
+    const conflict = await remove(String(head.id));
+    assertEquals(conflict.status, 409, await conflict.clone().text());
+    assertEquals((await conflict.json()).details, {
+      version: stopped.version,
+      currentEntryId: null,
+    });
+    assertEquals(home.queueView(), stopped);
+    const removed = await remove('null');
+    assertEquals(removed.status, 204, await removed.text());
+    assertEquals(home.queueView().items.map(({ id }) => id), [head.id]);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('queue edit HTTP refuses stale versions before mutation or provenance and reports the current version', async () => {
   const t = await setup();
   try {
@@ -2799,6 +2903,11 @@ Deno.test('queue edit HTTP validates ids, positions, versions, Origin and authen
         'expectedVersion=x',
         'expectedVersion=9007199254740992',
         'expectedVersion=1&expectedVersion=2',
+        'expectedCurrentEntryId=',
+        'expectedCurrentEntryId=0',
+        'expectedCurrentEntryId=01',
+        'expectedCurrentEntryId=not-an-entry-id',
+        'expectedCurrentEntryId=null&expectedCurrentEntryId=null',
         'extra=1',
       ]
     ) {

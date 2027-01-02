@@ -21,6 +21,7 @@ import { createPlayback, type Playback } from '../src/playback.ts';
 import { createOutputs, createPlayer, type Outputs } from '../src/player.ts';
 import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 import { rawSql } from '../src/store/testing.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(condition: () => boolean) {
@@ -113,7 +114,7 @@ async function setup(now?: () => number) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     assert(response.ok, await response.clone().text());
     await response.body?.cancel();

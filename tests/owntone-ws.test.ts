@@ -19,6 +19,7 @@ import { loadLayers } from '../src/layers.ts';
 import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { restored } from './helpers/prepared.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const HOOK = 3689;
 const DEFAULT_PORT = 4534;
@@ -104,7 +105,10 @@ Deno.test('notify websocket: subscribe, REST mutations, OwnTone frames', async (
     await new Promise<void>((resolve, reject) => {
       ws.onopen = () => resolve();
       ws.onerror = () => reject(new Error('ws failed to open'));
-      setTimeout(() => reject(new Error('ws open timeout')), 3000);
+      hangGuard().addEventListener(
+        'abort',
+        () => reject(new Error('ws open timeout')),
+      );
     });
     // The managed upgrade stamped the subprotocol (pathfinder 0.2.4).
     assertEquals(ws.protocol, 'notify');

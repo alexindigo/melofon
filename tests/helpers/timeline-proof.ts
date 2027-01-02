@@ -1,5 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import type { nativeHttpFixture } from './playback-native-http.ts';
+import { askUntil } from './http.ts';
 
 export function timelinePcm(frames: number, seed = 1) {
   const bytes = new Uint8Array(frames * 4), view = new DataView(bytes.buffer);
@@ -23,11 +24,7 @@ export async function timelineUntil(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs = 20000,
 ) {
-  const deadline = performance.now() + timeoutMs;
-  while (!await predicate()) {
-    assert(performance.now() < deadline, `timed out: ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await askUntil(predicate, `timed out: ${what}`, timeoutMs, 5);
 }
 export async function timelineLibraryProof() {
   const path = await Deno.realPath(

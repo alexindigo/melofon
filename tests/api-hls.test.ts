@@ -14,6 +14,7 @@ import { createHlsCache } from '../src/hls-cache.ts';
 import { findHats, loadHat } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
 import { createPublicAddress } from '../src/public-address.ts';
+import { hangGuard } from './helpers/http.ts';
 
 function uris(text: string) {
   return text.split('\n').filter((line) =>
@@ -460,7 +461,7 @@ for (const protocol of ['native', 'OpenSubsonic']) {
     function request() {
       return fetch(new URL(path, t.f.origin), {
         headers: { Authorization: `Bearer ${t.bearer}` },
-        signal: timeout(15_000),
+        signal: hangGuard(),
       });
     }
     try {

@@ -9,6 +9,7 @@ import {
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -151,7 +152,7 @@ async function sessionRequest(
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+    signal: hangGuard(),
   });
 }
 

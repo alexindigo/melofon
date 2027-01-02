@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.5.13] - 2027-01-02
+
+**Upgrade if your data folder is on a disk that is sometimes slow or asleep.** While Melofon waited for such a disk to save something, everything else waited with it. New: Melofon can suggest tidy names for your music files. Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+After the update from v0.5.12, no cover or preview is computed again.
+
+### A slow data disk holds up much less (#196)
+
+- While a save waits for the disk, browsing, search, covers, starting a song and adding to a queue go on. In a test with a disk that hung for 30 seconds, 44 of 45 requests got through (v0.5.12: 6), and 136 songs could be added to a queue (v0.5.12: 2).
+- Many quick changes to a queue are saved together, and Melofon still stops quickly after that.
+- The start of a scan no longer holds others up: 0.13 s instead of 1.2 s with 50,000 songs.
+
+### Tidy file names (#179, #203)
+
+- Melofon can suggest tidy file and folder names made from the tags of your songs. It is off until you turn it on for a library: Settings, Libraries & Scans, "File names". You choose the template and see examples first.
+- You find the suggestions under Suggestions, with the old and the new path of every file. Nothing moves before you accept it, and you can undo it.
+- Songs keep their plays, ratings, bookmarks and places in playlists. No file is ever replaced. If Melofon is stopped in the middle of a move, it goes on at the next start.
+- A song that is playing or being downloaded goes on while it moves.
+- Other programs that use the same files find them under their new names.
+- There are no suggestions for albums with a missing tag, and none for a library that is read-only or on a disk without hard links. If only one folder is read-only, Melofon tells you when you accept.
+
+### Lookups (#199)
+
+- If a lyrics file, a cover or an artist photo disappears at a bad moment, Melofon looks for a replacement at once. Before, that could wait until the next scan.
+
+### Log (#193, #194, #197, #200)
+
+- If the next song can't be opened for 5 seconds, the log says which song waits, for what, and how it ended.
+- Stopping Melofon during a scan, and an app that no longer waits for its answer, are no longer logged as errors.
+
+### Going back to an older version
+
+- You can go back to v0.5.12 with the same data. Files that were moved keep their new names, and their songs keep everything. Suggestions for file names show an error there when you accept them; nothing is moved.
+- If Melofon was killed in the middle of a move, v0.5.12 lists that song twice until you upgrade again.
+
+### Known limits
+
+- If Melofon is killed while its data disk hangs, changes that it had already confirmed meanwhile are lost. A normal stop saves them.
+- While a disk holds up a save, these still wait for it: ratings, new playlists, bookmarks, a new sign-in, and the overview of all players.
+- A music folder that hangs, for example on a network drive, can still hold up other requests, the start and the stop. We are working on that.
+- File names: for a moment during a move, an album shows the placeholder instead of its cover. If two albums share a folder and its cover file, the cover stays behind when the first one moves; Undo brings it back. If two old names differed only in capital letters, that move can't be undone. Lyrics files with a language in their name (`song.en.lrc`) stay where they are. After Undo for several albums of one artist, an empty artist folder can stay.
+- During a refresh, a line "Loading ..." moves some lists down for a moment, so a click or a dragged song can land in the wrong place. Moves in playlists and the queue can be lost while the page saves or the next song starts.
+- If you limit processes or threads (`--pids-limit`), allow at least 512. If the system refuses a thread, the audio library ends the server without a message.
+- Memory grows with use, in a library below Melofon. A test household with constant activity went from 380 MB to 1 GB in 3 hours with v0.5.8. A restart frees it.
+- FLAC files with an embedded cover, or with comments such as `TOTALTRACKS`, can't get a tag fix or lyrics yet. The fix is offered, refused after Accept, and the file stays as it is. Setting a cover works. Earlier versions do the same.
+- FLAC files with an APE tag behind the sound can't be changed any more, and a fix made there with v0.5.10 or older can't be undone.
+- Saving a FLAC of about 1 GB can take longer than the 60 seconds a job may take, if the machine is very busy. The save then fails and the file stays as it is.
+- Undo of a tag fix brings all values back, but not always the same bytes.
+- In a library that is mounted read-only, a tag fix is accepted at first and then can't be saved. Earlier versions do the same.
+- After a hard crash while a song is being changed, a copy of it (`.tags-...`) can stay in its folder. The song itself is always whole.
+- If a damaged music file makes the tag reader loop forever, the scan skips it after 30 seconds, but one processor core stays busy until the next restart. We don't know of such a file.
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- If a drive is away and a scan finds a copy of one of its songs elsewhere, the copy can take over the plays and ratings. The original starts from nothing once the drive is back.
+- An app that loaded a playlist while a song was missing, and replaces it after the song is back, still removes that song. This affects OpenSubsonic apps.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.12](https://github.com/alexindigo/melofon/compare/v0.5.12...v0.5.13)
+
 ## [0.5.12] - 2026-12-31
 
 **Upgrade if your song titles have accents, or if your library is large.** After every start, Melofon stood still for several seconds, and the speakers could fall silent. Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.

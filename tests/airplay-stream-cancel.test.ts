@@ -3,6 +3,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { fixturePcm } from './helpers/decoded-pcm.ts';
 import { apiFixture } from './helpers/api.ts';
+import { hangGuard } from './helpers/http.ts';
 import { until } from './helpers/speaker-consumer.ts';
 import { createTestAirplayDevices } from './helpers/airplay-devices.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
@@ -262,7 +263,7 @@ async function scenario(
     const own = async (path: string) => {
       const response = await fetch(
         `http://melofon.home:${f!.extraPorts[0]}/api${path}`,
-        { method: 'PUT', signal: AbortSignal.timeout(5000) },
+        { method: 'PUT', signal: hangGuard() },
       );
       assertEquals(response.status, 204, await response.text());
     };
@@ -271,7 +272,7 @@ async function scenario(
         (mode === 'backpressure' ? ids.slice(0, 1) : ids)
           .map((id) => `library:track:${wireInt(id)}`).join(',')
       }&playback=start`,
-      { method: 'POST', signal: AbortSignal.timeout(5000) },
+      { method: 'POST', signal: hangGuard() },
     );
     assertEquals(added.status, 200, await added.text());
     await until(() => receiver.sessions[0]?.audioPackets >= 1);

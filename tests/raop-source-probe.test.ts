@@ -2,6 +2,7 @@
 import { assertEquals, assertStringIncludes } from '@std/assert';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { NATIVE_CHANGED } from './helpers/native-changes.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 
 const nativeRoot = decodeURIComponent(
   new URL('../helper/raop/', import.meta.url).pathname,
@@ -103,12 +104,14 @@ Deno.test({
       const probe = await build(directory);
       const receiver = await startFakeRaop();
       try {
-        const run = await new Deno.Command(probe, {
-          args: [String(receiver.port)],
-          env: childEnvironment(),
-          clearEnv: true,
-          signal: AbortSignal.timeout(30_000),
-        }).output();
+        const run = await processOutput((signal) =>
+          new Deno.Command(probe, {
+            args: [String(receiver.port)],
+            env: childEnvironment(),
+            clearEnv: true,
+            signal,
+          }).output()
+        );
         assertEquals(run.code, 0, new TextDecoder().decode(run.stderr));
       } finally {
         receiver.close();
@@ -133,12 +136,14 @@ Deno.test({
       const runs = await Promise.all(
         [['startup-release', String(receiver.port)], ['live-deadline']].map(
           (args) =>
-            new Deno.Command(probe, {
-              args,
-              env: childEnvironment(),
-              clearEnv: true,
-              signal: AbortSignal.timeout(30_000),
-            }).output(),
+            processOutput((signal) =>
+              new Deno.Command(probe, {
+                args,
+                env: childEnvironment(),
+                clearEnv: true,
+                signal,
+              }).output()
+            ),
         ),
       );
       assertEquals(
@@ -160,12 +165,14 @@ Deno.test({
     const directory = await Deno.makeTempDir({ prefix: 'raop-source-probe-' });
     try {
       const probe = await build(directory);
-      const run = await new Deno.Command('unshare', {
-        args: ['--user', '--net', probe],
-        env: childEnvironment(),
-        clearEnv: true,
-        signal: AbortSignal.timeout(30_000),
-      }).output();
+      const run = await processOutput((signal) =>
+        new Deno.Command('unshare', {
+          args: ['--user', '--net', probe],
+          env: childEnvironment(),
+          clearEnv: true,
+          signal,
+        }).output()
+      );
       const decoder = new TextDecoder();
       assertEquals(run.code, 0, decoder.decode(run.stderr));
       assertStringIncludes(decoder.decode(run.stdout), 'SOURCE-CONTRACTS-OK');

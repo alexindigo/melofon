@@ -59,7 +59,18 @@ export function entryId(raw: string): number {
   return id;
 }
 
-/** DELETE has no JSON body in the native API; condition travels in the query. */
-export function deleteVersion(request: HatRequest): number | undefined {
-  return queryExpectedVersion(browseQuery(request, ['expectedVersion']));
+/** DELETE has no JSON body in the native API; conditions travel in the query,
+ * where the word null stands for no current entry. */
+export function deletePreconditions(request: HatRequest) {
+  const name = 'expectedCurrentEntryId';
+  const params = browseQuery(request, ['expectedVersion', name]);
+  const observed = params.get(name);
+  const current = observed === 'null' ? null : decodeNumericId(observed);
+  if (observed !== null && current === undefined) {
+    invalidField(name, `${name} must be a queue entry ID or null`);
+  }
+  return {
+    expectedVersion: queryExpectedVersion(params),
+    expectedCurrentEntryId: current,
+  };
 }

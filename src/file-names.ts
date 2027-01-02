@@ -3,11 +3,21 @@
 // absolute and inside the library whose files are given.
 import { constants } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
-import type { LibraryFiles } from './library-files.ts';
-import type { FolderAccess, MovedFolder } from './store/relocations.ts';
+import { type LibraryFiles, unlessEnded } from './library-files.ts';
+import type {
+  FolderAccess,
+  MovedFolder,
+  RelocationProblemCode,
+} from './store/relocations.ts';
 
 export const errorCode = (error: unknown): string =>
   (error as { code?: string } | null)?.code ?? '';
+
+/** What a mount or its permissions answer to whoever may not change anything.
+ * For a library that is a result, like any other. */
+export const isRefusal = (error: unknown): boolean =>
+  ['EROFS', 'EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP']
+    .includes(errorCode(error));
 
 export function sameFile(a: Deno.FileInfo, b: Deno.FileInfo): boolean {
   return a.dev === b.dev && a.ino === b.ino;
@@ -85,18 +95,39 @@ async function trialPath(files: LibraryFiles): Promise<string> {
   );
 }
 
-/** Tried with a folder that nobody sees. */
-export async function canGiveAccess(
+/** What a library can't do. */
+export type TrialProblem = Extract<
+  RelocationProblemCode,
+  'library_read_only' | 'links_unsupported' | 'folder_access'
+>;
+
+/** Null when it works. Where not even the trial may be made, nothing can. */
+async function tryOut(
+  files: LibraryFiles,
+  problem: TrialProblem,
+  works: (trial: string) => Promise<boolean>,
+): Promise<TrialProblem | null> {
+  try {
+    return await works(await trialPath(files)) ? null : problem;
+  } catch (error) {
+    if (isRefusal(error)) return 'library_read_only';
+    throw error;
+  }
+}
+
+/** Whether new folders can be like this one, tried with one that nobody sees. */
+export function accessProblem(
   files: LibraryFiles,
   wanted: FolderAccess,
-): Promise<boolean> {
-  const path = await trialPath(files);
-  await files.mkdir(path);
-  try {
-    return await setAccess(files, path, wanted);
-  } finally {
-    await files.rmdir(path);
-  }
+): Promise<TrialProblem | null> {
+  return tryOut(files, 'folder_access', async (path) => {
+    await files.mkdir(path);
+    try {
+      return await setAccess(files, path, wanted);
+    } finally {
+      await files.rmdir(path);
+    }
+  });
 }
 
 /** Makes what is missing. Paths are relative, the outermost folder first.
@@ -187,26 +218,34 @@ export async function addName(
 }
 
 /** Whether every file here can have two names. The name goes away at once. */
-export async function canAddName(
+export function linkProblem(
   files: LibraryFiles,
   path: string,
-): Promise<boolean> {
-  const trial = await trialPath(files);
-  try {
-    await files.link(path, trial);
-  } catch (error) {
-    if (
-      ['EPERM', 'EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'ENOSYS', 'EACCES']
-        .includes(errorCode(error))
-    ) return false;
-    throw error;
-  }
-  try {
-    const [file, second] = [await files.look(path), await files.look(trial)];
-    return !!file && !!second && sameFile(file, second);
-  } finally {
-    await files.unlink(trial);
-  }
+): Promise<TrialProblem | null> {
+  return tryOut(files, 'links_unsupported', async (trial) => {
+    try {
+      await files.link(path, trial);
+    } catch (error) {
+      if (
+        [
+          'EPERM',
+          'EXDEV',
+          'ENOTSUP',
+          'EOPNOTSUPP',
+          'EMLINK',
+          'ENOSYS',
+          'EACCES',
+        ].includes(errorCode(error))
+      ) return false;
+      throw error;
+    }
+    try {
+      const [file, second] = [await files.look(path), await files.look(trial)];
+      return !!file && !!second && sameFile(file, second);
+    } finally {
+      await files.unlink(trial);
+    }
+  });
 }
 
 /** Gives a file its name back, or the next free one like it. */
@@ -325,18 +364,28 @@ export async function clearTrials(files: LibraryFiles): Promise<void> {
   }
 }
 
+/** Deno's `access` only compares permissions, and a read-only mount leaves them
+ * as they are. To take away a folder that nobody has changes nothing, and the
+ * system says first whether anything here can be changed. */
 export async function writable(
   files: LibraryFiles,
   path: string,
+  takeAway: (path: string) => Promise<void> = files.rmdir,
 ): Promise<boolean> {
   try {
     await files.access(path, constants.W_OK | constants.X_OK);
+    await takeAway(join(path, crypto.randomUUID())).catch((error) => {
+      unlessEnded(error);
+      if (errorCode(error) === 'EROFS') throw error;
+    });
     return true;
   } catch (error) {
-    if (['EACCES', 'EROFS', 'EPERM'].includes(errorCode(error))) return false;
+    if (isRefusal(error)) return false;
     throw error;
   }
 }
+
+export const libraryTrials = { writable, linkProblem, accessProblem };
 
 /** In some shared folders only the owner may take a name away. */
 export function mayRemove(

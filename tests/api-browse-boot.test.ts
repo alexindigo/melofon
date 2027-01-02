@@ -9,21 +9,16 @@ import {
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
-import { createTestHttp } from './helpers/http.ts';
+import { askUntil, createTestHttp } from './helpers/http.ts';
 
 const password = 'browse-boot-password';
 const prefix = '/api/v1';
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(
   check: () => boolean | Promise<boolean>,
   description: string,
 ) {
-  const deadline = Date.now() + 30_000;
-  while (!await check()) {
-    assert(Date.now() < deadline, description);
-    await sleep(50);
-  }
+  await askUntil(check, description, undefined, 50);
 }
 
 async function boot(data: string) {

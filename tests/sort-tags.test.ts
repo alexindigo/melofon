@@ -10,6 +10,7 @@ import { createTagReader } from '../src/scan-tags.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { stableId } from '../src/albums.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const page = { size: 100, offset: 0 };
 const search = {
@@ -159,7 +160,7 @@ Deno.test('sort tags: real scan facts and every core name-list opt in; hats reta
     ]);
     const response = await fetch(
       `${f.origin.replace(/:\d+$/, `:${f.extraPorts[0]}`)}/api/library/artists`,
-      { signal: AbortSignal.timeout(5000) },
+      { signal: hangGuard() },
     );
     assertEquals(response.status, 200);
     const own = await response.json();
@@ -565,7 +566,7 @@ Deno.test('natural sort: scanned sort tags and missing-name fallbacks compose ac
     );
     const ownResponse = await fetch(
       `${f.origin.replace(/:\d+$/, `:${f.extraPorts[0]}`)}/api/library/artists`,
-      { signal: AbortSignal.timeout(5000) },
+      { signal: hangGuard() },
     );
     assertEquals(ownResponse.status, 200);
     assertEquals(

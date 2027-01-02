@@ -23,6 +23,7 @@ import {
 } from './helpers/http-representation.ts';
 import { representationMedia } from './helpers/representation-media.ts';
 import type { QueueMedia } from '../src/queue-source.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const resolve = createQueueResolver({
@@ -117,7 +118,7 @@ async function fixture() {
         `http://melofon.home:${f.extraPorts[0]}/api${path}`,
         {
           method,
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
         },
       );
       const body = await response.text();

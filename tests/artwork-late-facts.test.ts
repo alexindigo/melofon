@@ -30,6 +30,8 @@ async function heldSources(
     reads: string[];
     /** Runs `then` when the next query has its rows, before anybody gets them. */
     duringQuery(then: () => Promise<void>): void;
+    /** How often the store was asked. */
+    queries(): number;
   }) => Promise<void>,
 ) {
   const dir = await Deno.makeTempDir({ prefix: 'artwork-late-' });
@@ -40,7 +42,9 @@ async function heldSources(
   const reads: string[] = [];
   let gate = Promise.withResolvers<void>();
   let meanwhile: (() => Promise<void>) | undefined;
+  let queries = 0;
   async function query<T>(found: T): Promise<T> {
+    queries++;
     const then = meanwhile;
     meanwhile = undefined;
     await then?.();
@@ -85,6 +89,7 @@ async function heldSources(
       free,
       reads,
       duringQuery: (then) => meanwhile = then,
+      queries: () => queries,
       async file(name, n = 1) {
         const path = `${dir}/${name}`;
         await Deno.writeFile(path, picture(n));
@@ -195,6 +200,25 @@ Deno.test('late facts: if they cannot be stored that is logged, and the file is 
 const unread = () => {
   throw new Error('read twice');
 };
+/** Whoever asks for one picture asks the store only if nobody holds its facts. */
+const single = {
+  'a single request': (sources) => sources.images(LIMIT).file,
+  'a speaker': (sources) => sources.cachedFile(LIMIT),
+} satisfies Record<
+  string,
+  (sources: ReturnType<typeof createArtworkSources>) => unknown
+>;
+for (const [who, reader] of Object.entries(single)) {
+  Deno.test(`late facts: a picture whose facts wait to be stored is known to ${who} without asking the store`, () =>
+    heldSources(async (t) => {
+      const path = await t.file('a.png');
+      await t.ask(path);
+      const before = t.queries();
+      assert(await reader(t.sources)(path, 'image-v1', unread));
+      assertEquals([t.queries(), t.rows.size], [before, 0]);
+      assertEquals(t.reads, [path]);
+    }));
+}
 for (
   const [when, look] of Object.entries(
     {
@@ -213,11 +237,15 @@ for (
       },
       'while a single request asks the store': async (t, path, save) => {
         t.duringQuery(save);
-        return await t.sources.images(LIMIT).file(path, 'image-v1', unread);
+        return await single['a single request'](t.sources)(
+          path,
+          'image-v1',
+          unread,
+        );
       },
       'while a speaker asks for a cover': async (t, path, save) => {
         t.duringQuery(save);
-        return await t.sources.cachedFile(LIMIT)(path, 'image-v1', unread);
+        return await single['a speaker'](t.sources)(path, 'image-v1', unread);
       },
     } satisfies Record<
       string,
@@ -230,6 +258,8 @@ for (
   )
 ) {
   for (const isRead of [false, true]) {
+    // Facts which wait already answer these two: see above.
+    if (!isRead && /single request|speaker/.test(when)) continue;
     const what = isRead ? 'read and stored' : 'stored';
     Deno.test(`late facts: a picture ${what} ${when} is known`, () =>
       heldSources(async (t) => {
@@ -237,14 +267,17 @@ for (
         if (!isRead) await t.ask(path);
         // A speaker is not kept waiting for a file which has just been written.
         else await new Promise((done) => setTimeout(done, 1100));
+        let isStored = false;
         assert(
           await look(t, path, async () => {
             if (isRead) await t.ask(path);
             t.free();
             await t.sources.idle();
             assertEquals(t.rows.size, 1);
+            isStored = true;
           }),
         );
+        assert(isStored, 'the facts were stored in between');
         assertEquals(t.reads, [path]);
       }));
   }

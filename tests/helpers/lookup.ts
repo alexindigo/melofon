@@ -1,6 +1,5 @@
-import { abortable } from '../../src/net-address.ts';
 import type { Store } from '../../src/store/index.ts';
-import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
+import { askUntil, HANG_GUARD_MS } from './http.ts';
 
 export const lookupManifest = (overrides: Record<string, unknown> = {}) => ({
   contract: 1,
@@ -51,19 +50,7 @@ export async function eventually(
   fn: () => boolean | Promise<boolean>,
   timeoutMs = HANG_GUARD_MS,
 ) {
-  try {
-    await withinRunningTime(timeoutMs, async (signal) => {
-      while (!await abortable(Promise.resolve(fn()), signal)) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        signal.throwIfAborted();
-      }
-    });
-  } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'TimeoutError')) {
-      throw error;
-    }
-    throw new Error('Timed out waiting for lookup outcome', { cause: error });
-  }
+  await askUntil(fn, 'Timed out waiting for lookup outcome', timeoutMs, 20);
 }
 
 /** A server has one scanner. Before a test scans the same store beside it, that

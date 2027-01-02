@@ -21,6 +21,7 @@ import { createRadioSource } from '../src/radio-source.ts';
 import { createPlaybackSource } from '../src/playback-source.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
 import { scanLibrary } from '../src/scan.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 async function fixture(receiverPort?: number) {
@@ -102,7 +103,7 @@ async function fixture(receiverPort?: number) {
   const response = (path: string, method = 'GET') =>
     fetch(
       `http://melofon.home:${f.extraPorts[0]}/api${path}`,
-      { method, signal: AbortSignal.timeout(10000) },
+      { method, signal: hangGuard() },
     );
   const own = async (path: string, method = 'GET') => {
     const r = await response(path, method), text = await r.text();

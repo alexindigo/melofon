@@ -29,6 +29,7 @@ export const apiIdentity = {
     'podcast-progress',
     'queue-episodes',
     'file-names',
+    'queue-remove-guarded',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

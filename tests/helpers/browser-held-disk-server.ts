@@ -3,6 +3,7 @@ import { startServer } from '../../src/server.ts';
 import { engineForTesting } from '../../src/store/engine.ts';
 import { openStore, type Store } from '../../src/store/index.ts';
 import { waitForBrowser } from './browser-wait.ts';
+import { hangGuard } from './http.ts';
 
 interface Options {
   root: string;
@@ -41,7 +42,7 @@ export async function heldDiskServer(options: Options) {
       `http://127.0.0.1:${options.control}/${path}`,
       {
         method: 'POST',
-        signal: AbortSignal.timeout(20_000),
+        signal: hangGuard(),
       },
     );
     assert(response.ok, `Held-disk control ${path}: ${response.status}`);

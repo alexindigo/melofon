@@ -2,11 +2,17 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { dirname } from 'node:path';
 import { createLibraries } from '../src/libraries.ts';
 import { LibraryError } from '../src/library-errors.ts';
+import {
+  setLibraries,
+  startLibraryCalls,
+  stopLibraryCalls,
+} from '../src/library-files.ts';
 import { createMedia } from '../src/media.ts';
 import {
   createNameSuggestions,
   type NameDetails,
 } from '../src/name-suggestions.ts';
+import { defaultNamingTemplate } from '../src/naming.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { openStore } from '../src/store/index.ts';
 import { createNotify } from '../src/notify.ts';
@@ -262,6 +268,105 @@ namesTest('what would be refused is not offered', async (t) => {
   }
 });
 
+namesTest('a library that refuses the trials says why', async (t) => {
+  await t.song('In/a.mp3');
+  await t.scan();
+  await Deno.mkdir(`${t.root}/.melofon`);
+  await Deno.chmod(`${t.root}/.melofon`, 0o500);
+  assertEquals(await t.suggested(), {});
+  const { problem } = await t.names.preview(t.library.id, '{album}/{title}');
+  assertEquals(problem, {
+    code: 'library_read_only',
+    message: 'The library is read-only.',
+  });
+});
+
+Deno.test('a library that fails keeps its suggestions, and the next one gets its own', async () => {
+  let broken = '';
+  const logged: unknown[] = [];
+  const t = await setup({
+    log: { event: (id, facts) => void logged.push([id, facts]) },
+    trials: {
+      writable: (_files, path) =>
+        path === broken
+          ? Promise.reject(new Error('EIO: i/o error'))
+          : Promise.resolve(true),
+    },
+  });
+  try {
+    await t.names.change(t.library.id, { enabled: true });
+    await t.song('In/a.mp3');
+    const other = `${t.root}-other`;
+    await Deno.mkdir(other);
+    const { id } = await createLibraries(t.store).add('Other', other);
+    await t.names.change(id, { enabled: true });
+    await t.scan();
+    assertEquals(Object.keys(await t.suggested()), ['In']);
+    await Deno.mkdir(`${other}/Later`);
+    await t.song('../music-other/Later/b.mp3', { TALB: 'Ebb' });
+    await t.scan();
+    broken = t.root;
+    assertEquals(Object.keys(await t.suggested()).sort(), ['In', 'Later']);
+    assertEquals(
+      logged.map((entry) => {
+        const [event, { library }] = entry as [string, { library: string }];
+        return [event, library];
+      }),
+      [['naming_failed', t.library.id]],
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+for (const end of ['leaves', 'a stop'] as const) {
+  const name = end === 'a stop'
+    ? 'a stop while one library is looked at ends the look at all of them'
+    : 'a library that leaves while it is looked at stops no other';
+  Deno.test(name, async () => {
+    const logged: string[] = [], asked: string[] = [];
+    const t = await setup({
+      log: { event: (id) => void logged.push(id) },
+      trials: {
+        writable({ life, signal }) {
+          asked.push(life.id);
+          if (end === 'a stop') stopLibraryCalls();
+          else if (asked.length === 1) {
+            setLibraries(libraries.filter(({ id }) => id !== life.id));
+          }
+          signal.throwIfAborted();
+          return Promise.resolve(true);
+        },
+      },
+    });
+    const libraries = [t.library];
+    try {
+      await Deno.mkdir(`${t.root}-other`);
+      libraries.push(
+        await createLibraries(t.store).add('Other', `${t.root}-other`),
+      );
+      await t.song('In/a.mp3');
+      await t.song('../music-other/In/b.mp3', { TALB: 'Ebb' });
+      await t.scan();
+      for (const { id } of libraries) {
+        await t.store.naming.set(id, {
+          enabled: true,
+          template: defaultNamingTemplate,
+        });
+      }
+      const suggested = Object.values(await t.suggested());
+      assertEquals(
+        suggested.map(({ libraryId }) => libraryId),
+        end === 'a stop' ? [] : [asked[1]],
+      );
+      assertEquals([asked.length, logged], [end === 'a stop' ? 1 : 2, []]);
+    } finally {
+      startLibraryCalls();
+      await t.close();
+    }
+  });
+}
+
 namesTest(
   'a dismissed suggestion stays dismissed until its names are others',
   async (t) => {
@@ -365,8 +470,7 @@ namesTest(
   },
   {
     trials: {
-      canAddName: () => Promise.resolve(true),
-      canGiveAccess: () => Promise.resolve(false),
+      accessProblem: () => Promise.resolve('folder_access'),
     },
   },
 );

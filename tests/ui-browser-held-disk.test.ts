@@ -21,6 +21,7 @@ import { wave } from './helpers/concurrent-playback.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { writeBrowserProof } from './helpers/browser-proof.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Page = Awaited<ReturnType<typeof chromium>> extends infer B
   ? B extends { openTab(): Promise<infer P> } ? P : never
@@ -278,7 +279,7 @@ Deno.test({
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
+      signal: hangGuard(),
     });
     const value = await response.text();
     assert(response.ok, `${method} ${path}: ${response.status} ${value}`);
@@ -635,7 +636,7 @@ Deno.test({
         await openQueue(a);
         await readyControls(a);
         const response = await fetch(`${origin}/_/health`, {
-          signal: AbortSignal.timeout(20_000),
+          signal: hangGuard(),
         });
         assert(response.ok);
         assert((await response.json()).ok);

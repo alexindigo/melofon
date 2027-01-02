@@ -1053,21 +1053,23 @@ export interface PlayerRow {
   isDefault: boolean;
 }
 
+interface QueuePreconditions {
+  expectedVersion?: number;
+  expectedCurrentEntryId?: number | null;
+}
+
 type PlayerQueueMoveResult = { entry: PlayerQueueEntry; position: number };
 
 export interface PlayerPlayback {
   queueRemove(
     entryId: number,
-    expectedVersion?: number,
+    preconditions?: QueuePreconditions,
     source?: Source,
   ): void | Promise<void>;
   queueMove(
     entryId: number,
     destination: number | 'next',
-    preconditions?: {
-      expectedVersion?: number;
-      expectedCurrentEntryId?: number | null;
-    },
+    preconditions?: QueuePreconditions,
     source?: Source,
   ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;

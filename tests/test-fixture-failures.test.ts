@@ -53,18 +53,25 @@ Deno.test('a failed pending-speaker assertion exits with its own error instead o
 Deno.test('the default startup publication wait has a deadline and cleans up when it fires', async () => {
   const entered = Promise.withResolvers<void>();
   const events: string[] = [];
-  const original = globalThis.setTimeout;
+  const original = globalThis.setInterval;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const fallback = new Promise<never>((_, reject) => {
-    watchdog = original(
+    watchdog = setTimeout(
       () => reject(new Error('Startup wait has no deadline')),
       1000,
     );
   });
-  Reflect.set(globalThis, 'setTimeout', (callback: () => void) => {
-    queueMicrotask(callback);
-    return 0;
-  });
+  // The wait counts the ticks of its time: all of them pass at once.
+  Reflect.set(
+    globalThis,
+    'setInterval',
+    (callback: () => void, tickMs: number) => {
+      queueMicrotask(() => {
+        for (let ms = 0; ms < 20_000; ms += tickMs) callback();
+      });
+      return 0;
+    },
+  );
   try {
     await assertRejects(
       () =>
@@ -88,7 +95,7 @@ Deno.test('the default startup publication wait has a deadline and cleans up whe
     );
     assertEquals(events, ['release', 'shutdown']);
   } finally {
-    Reflect.set(globalThis, 'setTimeout', original);
+    Reflect.set(globalThis, 'setInterval', original);
     clearTimeout(watchdog);
   }
 });
