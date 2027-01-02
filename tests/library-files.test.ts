@@ -25,6 +25,7 @@ import { createMedia } from '../src/media.ts';
 import { librariesAt } from './helpers/library-files.ts';
 import { pictured } from './helpers/pictured.ts';
 import { parseLibraryFile } from '../src/lyrics-metadata.ts';
+import { serveFile } from '../src/stream.ts';
 
 const A = '/music/a', B = '/music/b';
 function setup(roots = [A, B]) {
@@ -283,6 +284,78 @@ Deno.test('a file is read whole, in part, and as a stream', async () => {
   });
 });
 
+/** Counts how often a file is closed, and can let a call on it fail. */
+function opened(fails?: 'read' | 'seek') {
+  const { open } = Deno, files = { opened: 0, closed: 0 };
+  const broken = new Error('The disk is broken');
+  Deno.open = async (...args) => {
+    const file = await open(...args), close = file.close.bind(file);
+    files.opened++;
+    return Object.assign(file, {
+      close() {
+        files.closed++;
+        close();
+      },
+      ...(fails ? { [fails]: () => Promise.reject(broken) } : {}),
+    });
+  };
+  return { files, broken, restore: () => void (Deno.open = open) };
+}
+
+Deno.test('a file whose reading or seeking fails is closed once, and the error is told', async () => {
+  await song(async (path) => {
+    const read = opened('read');
+    try {
+      assertEquals(
+        await readLibraryFile(path).catch((error) => error),
+        read.broken,
+      );
+      const body = (await openLibraryFile(path)).readable.getReader();
+      assertEquals(await body.read().catch((error) => error), read.broken);
+      await body.cancel().catch(() => {});
+      assertEquals(read.files, { opened: 2, closed: 2 });
+    } finally {
+      read.restore();
+    }
+    const seek = opened('seek');
+    try {
+      const request = new Request('http://melofon.home/', {
+        headers: { range: 'bytes=5-9' },
+      });
+      assertEquals(
+        await serveFile(request, path).catch((error) => error),
+        seek.broken,
+      );
+      assertEquals(seek.files, { opened: 1, closed: 1 });
+    } finally {
+      seek.restore();
+    }
+  });
+});
+
+Deno.test('who leaves while a piece is read closes the file once', async () => {
+  await song(async (path) => {
+    const { files, restore } = opened();
+    try {
+      const file = await openLibraryFile(path);
+      const piece = Promise.withResolvers<null>();
+      const asked = Promise.withResolvers<void>();
+      file.read = () => {
+        asked.resolve();
+        return piece.promise;
+      };
+      const body = file.readable.getReader(), reading = body.read();
+      await asked.promise;
+      await body.cancel();
+      piece.reject(new Deno.errors.BadResource('closed'));
+      assertEquals((await reading).done, true);
+      assertEquals(files, { opened: 1, closed: 1 });
+    } finally {
+      restore();
+    }
+  });
+});
+
 Deno.test('a body nobody reads closes its file', async () => {
   await song(async (path) => {
     const file = await openLibraryFile(path);
@@ -442,8 +515,6 @@ Deno.test('a library lives until it is removed or has another folder', () => {
 
 Deno.test('a life is over after its last call and its last lent work', async () => {
   const t = lives();
-  let isOver = false;
-  void t.first.over.then(() => isOver = true);
   const work = t.lent(t.first, 'work'), files = await work.files;
   const calls = ['a call', 'a call by path'].map(() =>
     Promise.withResolvers<void>()
@@ -451,6 +522,8 @@ Deno.test('a life is over after its last call and its last lent work', async () 
   const own = files.call(`${A}/1`, () => calls[0].promise);
   const byPath = t.lanes.call(`${A}/2`, () => calls[1].promise);
   t.lanes.setLibraries([t.other]);
+  t.lanes.setLibraries([t.music, t.other]);
+  const next = t.lent(t.lanes.lifeOf(t.music), 'next');
   // Whoever waits for the call is let go, and no other call begins.
   await assertRejects(() => own, LibraryGoneError);
   await assertRejects(
@@ -459,13 +532,18 @@ Deno.test('a life is over after its last call and its last lent work', async () 
   );
   for (const end of [work.end, calls[0].resolve, calls[1].resolve]) {
     await t.settle();
-    assertEquals(isOver, false);
+    assertEquals(t.order.includes('next begins'), false);
     end();
   }
   await Promise.all([work.work, byPath]);
-  await t.first.over;
+  await next.files;
+  next.end();
   await assertRejects(() => t.lent(t.first, 'late').work, LibraryGoneError);
-  assertEquals(t.order, ['work begins', 'work ends']);
+  assertEquals(t.order.slice(0, 3), [
+    'work begins',
+    'work ends',
+    'next begins',
+  ]);
 });
 
 Deno.test('work of a new life with the same files begins after the earlier one is over', async () => {
@@ -519,6 +597,30 @@ Deno.test('a stop ends every life, and says so instead of "gone"', async () => {
   next.end();
 });
 
+Deno.test('work of a new life waits for a call that began in the former folder after its life had ended', async () => {
+  const t = lives(), disk = Promise.withResolvers<void>();
+  const call = (name: string) =>
+    t.lanes.call(`${A}/${name}`, () => {
+      t.order.push(`${name} begins`);
+      return disk.promise.then(() => void t.order.push(`${name} ends`));
+    });
+  // Nothing was going on when the library left. An upload goes on there.
+  t.lanes.setLibraries([{ ...t.music, path: '/music/c' }, t.other]);
+  const upload = call('upload');
+  t.lanes.setLibraries([t.music, t.other]);
+  const second = t.lanes.lifeOf(t.music), work = t.lent(second, 'work');
+  // Whoever comes now belongs to the new life, and is not waited for.
+  const beside = call('beside');
+  await t.settle();
+  assertEquals(t.order, ['upload begins', 'beside begins']);
+  disk.resolve();
+  await work.files;
+  assertEquals(t.order.at(-1), 'work begins');
+  assert(t.order.includes('upload ends'));
+  work.end();
+  await Promise.all([upload, beside, work.work]);
+});
+
 Deno.test('songs in a former folder keep its lanes until a scan', async () => {
   const { lanes, hang, going, let: end, settle } = setup();
   lanes.setLibraries([{ id: A, path: B }, { id: 'new', path: `${B}/x` }]);
@@ -567,8 +669,9 @@ Deno.test('a song sounds the same by its path and by the files of its library', 
           LibraryGoneError,
         );
       });
-      // It has closed what it had opened.
-      await life.over;
+      // It has closed what it had opened, or the next life would wait for it.
+      setLibraries([library]);
+      await withFiles(lifeOf(library), () => Promise.resolve());
     } finally {
       await media.close();
     }

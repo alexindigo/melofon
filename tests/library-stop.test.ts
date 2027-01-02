@@ -1,4 +1,5 @@
 // The server stops while the disk of a library doesn't answer.
+import fs from 'node:fs/promises';
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import { normalize } from 'node:path';
 import { stableId } from '../src/albums.ts';
@@ -11,6 +12,8 @@ import {
   createLibraryLanes,
   endAtLibraryStop,
   LibraryStopped,
+  openingLibraryCall,
+  openLibraryFile,
   openLibraryFileWith,
   removeLibraryFile,
   renameLibraryFile,
@@ -69,7 +72,6 @@ Deno.test('what waits in the queue at a stop never begins, whatever signal it ha
       begun.push(name);
       return disk.promise;
     }, { signal });
-  const { over } = lanes.lifeOf({ id: '/music', path: '/music' });
   const first = Array.from({ length: 4 }, (_, i) => call(`${i}`));
   const waiting = [call('5'), call('6', new AbortController().signal)];
   lanes.stop();
@@ -78,7 +80,11 @@ Deno.test('what waits in the queue at a stop never begins, whatever signal it ha
   }
   // The disk answers, and their places are free.
   disk.resolve();
-  await over;
+  lanes.start();
+  const [library] = librariesAt('/music');
+  lanes.setLibraries([library]);
+  // The next start comes after all that was begun.
+  await lanes.withFiles(lanes.lifeOf(library), () => Promise.resolve());
   assertEquals(begun, ['0', '1', '2', '3']);
 });
 
@@ -161,6 +167,53 @@ Deno.test('an opening from before the stop goes no further, even when the stop h
     assertEquals(contents(root), {});
   } finally {
     disk.restore();
+    startLibraryCalls();
+    setLibraries([]);
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test('what opens only after the stop has let go of everybody is closed again', async () => {
+  const root = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: 'melofon-stop-' }),
+  );
+  await Deno.writeTextFile(`${root}/song`, 'sound');
+  const { open } = Deno, closed: string[] = [];
+  const answer = Promise.withResolvers<void>();
+  let begun = 0;
+  const closing = <T extends { close(): unknown }>(name: string, file: T) => {
+    const close = file.close.bind(file);
+    return Object.assign(file, {
+      close() {
+        closed.push(name);
+        return close();
+      },
+    });
+  };
+  Deno.open = async (...args) => {
+    begun++;
+    await answer.promise;
+    return closing('to read', await open(...args));
+  };
+  try {
+    setLibraries(librariesAt(root));
+    const opening = openLibraryFile(`${root}/song`);
+    const part = openingLibraryCall(`${root}/part`, async () => {
+      begun++;
+      await answer.promise;
+      return closing('to write', await fs.open(`${root}/part`, 'wx'));
+    });
+    while (begun < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+    stopLibraryCalls();
+    await assertRejects(() => opening, DOMException, 'server stops');
+    await assertRejects(() => part, DOMException, 'server stops');
+    answer.resolve();
+    while (closed.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    assertEquals(closed.sort(), ['to read', 'to write']);
+  } finally {
+    Deno.open = open;
     startLibraryCalls();
     setLibraries([]);
     await Deno.remove(root, { recursive: true });

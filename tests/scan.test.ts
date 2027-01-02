@@ -369,3 +369,24 @@ Deno.test('library.songPath and albumCoverPath resolve real files', async () => 
     await close();
   }
 });
+
+Deno.test('a folder with very many entries is read like any other', async () => {
+  const { store, close } = await setup();
+  const { readDir } = Deno;
+  const folder = `${await Deno.realPath(
+    FIXTURE_LIBRARY,
+  )}/Fixture Artist/Fixture Album`;
+  Deno.readDir = async function* (path) {
+    yield* readDir(path);
+    if (`${path}` !== folder) return;
+    const other = { isFile: true, isDirectory: false, isSymlink: false };
+    for (let n = 0; n < 200_000; n++) yield { ...other, name: `${n}.txt` };
+  };
+  try {
+    const { files, skippedByKind } = await scanLibrary(store);
+    assertEquals([files, skippedByKind.folder_unreadable], [4, 0]);
+  } finally {
+    Deno.readDir = readDir;
+    await close();
+  }
+});

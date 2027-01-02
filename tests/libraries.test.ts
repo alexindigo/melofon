@@ -296,11 +296,13 @@ Deno.test('a library has another life after each other folder, and none after it
       libraries.update(id, { path: `${dir}/one` }),
       libraries.update(id, { path: `${dir}/two` }),
     ]);
-    const third = now('two');
+    // Nobody knows which of the two was the last.
+    const stored = (await libraries.list()).find((row) => row.id === id)!;
+    const third = lifeOf(stored);
     assert(third !== second);
     await libraries.remove(id);
     assertEquals(third.phase, 'gone');
-    assertThrows(() => now('two'), LibraryGoneError);
+    assertThrows(() => lifeOf(stored), LibraryGoneError);
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

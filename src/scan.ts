@@ -204,9 +204,9 @@ async function* walkMedia(
   signal?.throwIfAborted();
   // Catch only directory acquisition, never a consumer's file processing.
   // Buffer before yielding so partial reads cannot invalidate emitted coverage.
-  const entries: Deno.DirEntry[] = [];
+  let entries: readonly Deno.DirEntry[];
   try {
-    entries.push(...await listFolderNow(dir));
+    entries = await listFolderNow(dir);
   } catch (error) {
     unreadable(relative(root, dir), error);
     return;

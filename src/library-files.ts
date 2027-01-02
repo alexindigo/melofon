@@ -57,15 +57,14 @@ export interface LibraryLife {
   phase: 'closed' | 'open' | 'gone';
   /** Ends with it. The reason tells how. */
   readonly signal: AbortSignal;
-  /** It is gone, and all calls and all lent work of it have ended. */
-  readonly over: Promise<void>;
 }
 interface Life extends LibraryLife {
   end(reason: unknown): void;
-  /** Calls and lent work. */
-  held: number;
-  settle(): void;
-  /** Earlier lives with these files. What they still do comes first. */
+  /** Calls and lent work which go on. A gone life can get new ones: an upload or
+   * a save keeps to the folder in which it began. */
+  held: Set<Promise<unknown>>;
+  /** What earlier lives with these files still did when this one began. Whoever
+   * comes later to these files belongs to this life. */
   earlier: Promise<unknown>;
 }
 
@@ -75,6 +74,11 @@ const contains = (root: string, path: string) =>
 export const isInside = (root: string, real: string, path: string) =>
   real === resolve(path) && contains(root, real);
 
+/** Nobody waits for it any more, so nobody else closes what has been opened. */
+async function closeUnowned(open: unknown) {
+  const { close } = Object(open) as { close?(): unknown };
+  await close?.call(open);
+}
 /** The work, or the end of the signal if that comes first. Nobody waits any more
  * then for what has begun: it may hang as long as the disk. */
 async function untilEnd<T>(
@@ -85,8 +89,10 @@ async function untilEnd<T>(
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const leave = () => reject(signal.reason);
   signal.addEventListener('abort', leave, { once: true });
-  work().then(resolve, reject)
-    .finally(() => signal.removeEventListener('abort', leave));
+  work().then((value) => {
+    if (signal.aborted) void closeUnowned(value).catch(() => {});
+    else resolve(value);
+  }, reject).finally(() => signal.removeEventListener('abort', leave));
   return await promise;
 }
 
@@ -168,36 +174,33 @@ export function createLibraryLanes() {
   };
   function beginLife(id: string, root: string): Life {
     const abort = new AbortController();
-    const { promise: over, resolve: settle } = Promise.withResolvers<void>();
     return {
       id,
       key: crypto.randomUUID(),
       root,
       phase: 'open',
       signal: abort.signal,
-      over,
       end: (reason) => abort.abort(reason),
-      held: 0,
-      settle,
-      earlier: Promise.all(
+      held: new Set(),
+      earlier: Promise.allSettled(
         lives.filter((life) =>
           life.phase === 'gone' &&
           (contains(life.root, root) || contains(root, life.root))
-        ).map((life) => life.over),
+        ).flatMap(({ held }) => [...held]),
       ),
     };
   }
   function endLife(life: Life, reason: unknown) {
     life.phase = 'gone';
     life.end(reason);
-    if (!life.held) life.settle();
   }
   async function hold<T>(life: Life, work: () => Promise<T>): Promise<T> {
-    life.held++;
+    const held = work();
+    life.held.add(held);
     try {
-      return await work();
+      return await held;
     } finally {
-      if (!--life.held && life.phase === 'gone') life.settle();
+      life.held.delete(held);
     }
   }
   function fits({ root, sound }: Job): boolean {
@@ -288,7 +291,9 @@ export function createLibraryLanes() {
       }
       for (const { id, path } of rows) {
         if (living(id)) continue;
-        const others = lives.filter(({ root, held }) => root !== path || held);
+        const others = lives.filter(({ root, held }) =>
+          root !== path || held.size
+        );
         lives = [beginLife(id, path), ...others];
       }
     },
@@ -300,9 +305,10 @@ export function createLibraryLanes() {
       return life;
     },
     /** Lends the files of a library to whoever gives them other names. The life
-     * is not over before this work has ended, its steps in the store included.
-     * So it must not wait for a call by path, nor for a turn without the
-     * `signal`, nor for anybody who may do that. */
+     * is not over before this work has ended, its steps in the store included:
+     * the next one with this folder waits for it. So it must not wait for a call
+     * by path, nor for a turn without the `signal`, nor for anybody who may do
+     * that. */
     withFiles<T>(
       life: LibraryLife,
       work: (files: LibraryFiles) => Promise<T>,
@@ -465,25 +471,36 @@ function readInLanes(
   });
   return file;
 }
-/** What follows in the file, which is closed at its end. The first pieces are
- * small, since many who ask leave soon; large ones cost less for each byte. */
+/** What follows in the file. The body owns it from here on: it is closed at its
+ * end, when a read fails, and when nobody reads on. The first pieces are small,
+ * since many who ask leave soon; large ones cost less for each byte. */
 export function libraryFileBody(file: Deno.FsFile, length = Infinity) {
   let left = length;
   let piece = SMALLEST_PIECE;
+  let isOpen = true;
+  const close = () => {
+    if (isOpen) file.close();
+    isOpen = false;
+  };
   return new ReadableStream<Uint8Array<ArrayBuffer>>({
     async pull(controller) {
       const bytes = new Uint8Array(Math.min(piece, left));
-      const size = left > 0 ? await file.read(bytes) : null;
+      const size = left > 0
+        ? await file.read(bytes).catch((error) => {
+          close();
+          throw error;
+        })
+        : null;
       piece = Math.min(piece * 8, LARGEST_PIECE);
       if (size === null) {
-        file.close();
+        close();
         controller.close();
         return;
       }
       left -= size;
       controller.enqueue(bytes.subarray(0, size));
     },
-    cancel: () => file.close(),
+    cancel: close,
   }, { highWaterMark: 0 });
 }
 

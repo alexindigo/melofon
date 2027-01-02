@@ -202,7 +202,12 @@ export async function serveFile(
     return new Response(libraryFileBody(file), { statusText: 'OK', headers });
   }
   const start = Math.max(0, range.start), end = Math.min(range.end, size - 1);
-  await file.seek(start, Deno.SeekMode.Start);
+  try {
+    await file.seek(start, Deno.SeekMode.Start);
+  } catch (error) {
+    file.close();
+    throw error;
+  }
   headers.set('content-range', `bytes ${start}-${end}/${size}`);
   headers.set('content-length', String(end - start + 1));
   return new Response(libraryFileBody(file, end - start + 1), {
