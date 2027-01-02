@@ -664,7 +664,12 @@ cmds_drain_cb(evutil_socket_t fd, short what, void *arg)
         pthread_mutex_lock(&rt.lock);
         bool stale = c->epoch != h->stream->epoch;
         pthread_mutex_unlock(&rt.lock);
-        if (stale) { cmd_free(c); continue; }
+        if (stale) {
+          /* A start revoked before it ran has no session to report its end. */
+          if (c->type == CMD_START) event_push(h, "stopped");
+          cmd_free(c);
+          continue;
+        }
       }
       if (!released && (c->type == CMD_TEARDOWN || c->type == CMD_FREE ||
                         (c->type == CMD_START && h->device))) {

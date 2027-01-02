@@ -67,6 +67,53 @@ test('both fresh resumable players restore independent nonzero scheduled origins
   }
 });
 
+for (
+  const [strategy, command, body] of [
+    ['owntone', 'next', {}],
+    ['owntone', 'seek', { positionMs: 100 }],
+    ['owntone', 'pause', {}],
+    ['melofon', 'next', {}],
+  ] as const
+) {
+  test(`${command} while a speaker still connects keeps that speaker and the end of the queue (${strategy})`, async () => {
+    const connect = Promise.withResolvers<void>();
+    const f = await concurrentFixture(undefined, {
+      beforeRecordReply: (index) =>
+        index === 1 ? connect.promise : Promise.resolve(),
+    });
+    try {
+      await f.initialize();
+      for (const id of ['1', '2']) {
+        f.outputs.update(id, { connectionStrategy: strategy });
+      }
+      const [a] = f.players.get(1).queueView().items;
+      await f.server.call('/players/1/queue/items', 'POST', {
+        references: [a.reference],
+      });
+      await f.server.call('/players/1/play', 'POST', {});
+      const [playing, connecting] = f.receivers;
+      await until(() =>
+        playing.sessions[0]?.audioPackets > 0 &&
+        connecting.sessions[0]?.requests.some(({ method }) =>
+          method === 'RECORD'
+        )
+      );
+      await f.server.call(`/players/1/${command}`, 'POST', body);
+      if (command === 'pause') {
+        await f.server.call('/players/1/play', 'POST', {});
+      }
+      // The command ends the connection which was being made.
+      await until(() => connecting.sessions[0].closedAtMs !== null);
+      connect.resolve();
+      await until(() => connecting.sessions[1]?.audioPackets > 0);
+      await until(() => f.players.get(1).playerView().state === 'stop');
+    } finally {
+      connect.resolve();
+      await f.close();
+    }
+  });
+}
+
 test('clear/delete/recreate and default changes never retarget B existing stream', async () => {
   const f = await concurrentFixture([44100 + 353, 44100 * 9 + 351]);
   try {

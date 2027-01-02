@@ -998,6 +998,13 @@ export function createAirplayBoot(
     pauseWithoutPeer();
     if (intent === 'play') scheduleRetry(id);
   };
+  // A reset of the stream drops a session which is still connecting. Unless it
+  // is replaced, its speaker stays silent and every song waits for it to end.
+  const sessionDropped = (id: string, r: Runtime) => {
+    if (runtimes.get(id) !== r || r.authentication !== 'none') return;
+    if (intent === 'play') grant(id, 'planned');
+    void retire(id, r, 'dropped while connecting');
+  };
   const spawnSession = (out: Output) => {
     if (resuming.has(out.id) || streamClosing || streamBlocked) return;
     const id = out.id, e = epoch(id), permission = grants.get(id);
@@ -1201,6 +1208,8 @@ export function createAirplayBoot(
               }
               if (event === 'state' && value === 'failed') {
                 sessionFailed(id, r, 'helper event');
+              } else if (event === 'state' && value === 'stopped') {
+                sessionDropped(id, r);
               } else if (event === 'state' && value === 'password') {
                 releasePin(r);
                 r.connected = false;
